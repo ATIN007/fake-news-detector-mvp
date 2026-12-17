@@ -3,6 +3,7 @@ import html
 import joblib
 import numpy as np
 import torch
+import trafilatura
 import gradio as gr
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
 
@@ -44,19 +45,42 @@ tokenizer = AutoTokenizer.from_pretrained(DISTILBERT_DIR)
 bert_model = AutoModelForSequenceClassification.from_pretrained(DISTILBERT_DIR).to(device)
 bert_model.eval()
 
-def render_word_count(text: str) -> str:
-    words = len(text.split()) if text and text.strip() else 0
-    if words == 0:
-        color, status = "#71717a", f"0 / {MIN_WORDS} words"
-    elif words < MIN_WORDS:
-        color, status = "#f59e0b", f"{words} / {MIN_WORDS} words — need {MIN_WORDS - words} more"
+def render_word_count(text: str, custom_msg: str = None, custom_color: str = None) -> str:
+    if custom_msg:
+        color, status = custom_color or "#f59e0b", custom_msg
     else:
-        color, status = "#10b981", f"{words} words — ready to analyze"
+        words = len(text.split()) if text and text.strip() else 0
+        if words == 0:
+            color, status = "#71717a", f"0 / {MIN_WORDS} words"
+        elif words < MIN_WORDS:
+            color, status = "#f59e0b", f"{words} / {MIN_WORDS} words — need {MIN_WORDS - words} more"
+        else:
+            color, status = "#10b981", f"{words} words — ready to analyze"
     return f"""
     <div style="font-family: 'JetBrains Mono', monospace; font-size: 0.78rem; color: {color}; text-align: right; padding: 2px 4px;">
         {status}
     </div>
     """
+
+def fetch_article(url: str):
+    url = (url or "").strip()
+    if not url:
+        return gr.update(), render_word_count("", "Paste an article URL first.", "#f59e0b")
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+    try:
+        downloaded = trafilatura.fetch_url(url)
+        if not downloaded:
+            return gr.update(), render_word_count("", "Could not fetch URL (blocked or unreachable).", "#f43f5e")
+        text = trafilatura.extract(downloaded, include_comments=False, include_tables=False)
+        if not text:
+            return gr.update(), render_word_count("", "No article text extracted (possible paywall).", "#f43f5e")
+        meta = trafilatura.extract_metadata(downloaded)
+        title = meta.title.strip() if meta and meta.title else ""
+        full_text = f"{title}\n\n{text}".strip() if title and not text.startswith(title) else text.strip()
+        return full_text, render_word_count(full_text)
+    except Exception:
+        return gr.update(), render_word_count("", "Failed to fetch URL. Paste article text directly.", "#f43f5e")
 
 def render_verdict_panel(verdict: str, conf_str: str, subtitle: str, tone: str, p_fake=None) -> str:
     palette = {
@@ -250,6 +274,7 @@ def analyze(text: str, model_choice: str):
 def clear_all():
     return (
         "",
+        "",
         render_word_count(""),
         render_verdict_panel("Standby", "—", "Paste an article on the left and run analysis.", "neutral"),
         render_highlights_html([]),
@@ -273,23 +298,23 @@ body, .gradio-container {
 }
 footer { display: none !important; }
 
-/* Glass input container */
-.glass-box textarea {
+/* Glass inputs */
+.glass-box textarea, .glass-url input {
     background: rgba(255, 255, 255, 0.03) !important;
     backdrop-filter: blur(16px) !important;
     border: 1px solid rgba(255, 255, 255, 0.09) !important;
-    border-radius: 16px !important;
+    border-radius: 14px !important;
     color: #f4f4f5 !important;
-    font-size: 0.95rem !important;
-    line-height: 1.65 !important;
-    padding: 18px !important;
+    font-size: 0.94rem !important;
+    line-height: 1.6 !important;
+    padding: 14px 16px !important;
     transition: border-color 0.2s ease, box-shadow 0.2s ease !important;
 }
-.glass-box textarea:focus {
+.glass-box textarea:focus, .glass-url input:focus {
     border-color: rgba(56, 189, 248, 0.5) !important;
     box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.12) !important;
 }
-.glass-box, .glass-radio {
+.glass-box, .glass-url, .glass-radio {
     background: transparent !important;
     border: none !important;
     box-shadow: none !important;
@@ -316,7 +341,7 @@ footer { display: none !important; }
     color: #f0f9ff !important;
 }
 
-/* Primary & Secondary buttons */
+/* Buttons */
 #btn-analyze {
     background: linear-gradient(135deg, #0ea5e9, #10b981) !important;
     border: none !important;
@@ -333,23 +358,25 @@ footer { display: none !important; }
     filter: brightness(1.1) !important;
     transform: translateY(-1px) !important;
 }
-#btn-clear {
+#btn-clear, #btn-fetch {
     background: rgba(255, 255, 255, 0.04) !important;
     border: 1px solid rgba(255, 255, 255, 0.10) !important;
     border-radius: 12px !important;
     color: #d4d4d8 !important;
     font-size: 0.9rem !important;
-    transition: background 0.2s ease !important;
+    font-weight: 500 !important;
+    transition: background 0.2s ease, border-color 0.2s ease !important;
 }
-#btn-clear:hover {
+#btn-clear:hover, #btn-fetch:hover {
     background: rgba(255, 255, 255, 0.09) !important;
+    border-color: rgba(255, 255, 255, 0.20) !important;
 }
 """
 
 with gr.Blocks(title="Veritas — Fake News Detector", css=CUSTOM_CSS) as demo:
     gr.HTML(
         """
-        <div style="margin-bottom: 28px;">
+        <div style="margin-bottom: 24px;">
             <h1 style="font-family:'Space Grotesk',sans-serif; font-size:2.35rem; font-weight:700; letter-spacing:-0.03em; margin:0; color:#fafafa;">
                 Fake News Detector
             </h1>
@@ -359,10 +386,20 @@ with gr.Blocks(title="Veritas — Fake News Detector", css=CUSTOM_CSS) as demo:
 
     with gr.Row(equal_height=False):
         with gr.Column(scale=7):
+            with gr.Row():
+                url_input = gr.Textbox(
+                    show_label=False,
+                    lines=1,
+                    placeholder="Paste article URL to fetch automatically (optional)...",
+                    elem_classes=["glass-url"],
+                    scale=5,
+                )
+                fetch_btn = gr.Button("Fetch", elem_id="btn-fetch", scale=1)
+
             article_input = gr.Textbox(
                 show_label=False,
-                lines=11,
-                placeholder="Paste a full news article (title + body, minimum 50 words)...",
+                lines=10,
+                placeholder="Or paste a full news article (title + body, minimum 50 words)...",
                 elem_classes=["glass-box"],
             )
             word_count_html = gr.HTML(value=render_word_count(""))
@@ -389,10 +426,11 @@ with gr.Blocks(title="Veritas — Fake News Detector", css=CUSTOM_CSS) as demo:
 
     highlights_out = gr.HTML(value=render_highlights_html([]))
 
+    fetch_btn.click(fn=fetch_article, inputs=url_input, outputs=[article_input, word_count_html])
+    url_input.submit(fn=fetch_article, inputs=url_input, outputs=[article_input, word_count_html])
     article_input.change(fn=render_word_count, inputs=article_input, outputs=word_count_html)
     analyze_btn.click(fn=analyze, inputs=[article_input, model_toggle], outputs=[verdict_out, highlights_out])
-    clear_btn.click(fn=clear_all, inputs=[], outputs=[article_input, word_count_html, verdict_out, highlights_out])
+    clear_btn.click(fn=clear_all, inputs=[], outputs=[url_input, article_input, word_count_html, verdict_out, highlights_out])
 
 if __name__ == "__main__":
     demo.launch(share=True)
-
