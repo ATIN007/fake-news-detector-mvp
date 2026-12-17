@@ -1,11 +1,18 @@
+import os
 import re
 import html
 import joblib
+import requests
 import numpy as np
 import torch
 import trafilatura
 import gradio as gr
+from dotenv import load_dotenv
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
+
+load_dotenv()
+FACTCHECK_API_KEY = os.getenv("GOOGLE_FACTCHECK_API_KEY", "").strip()
+FACTCHECK_URL = "https://factchecktools.googleapis.com/v1alpha1/claims:search"
 
 DISTILBERT_DIR = "models/distilbert_model"
 TEMPERATURE = 1.4192
@@ -44,6 +51,108 @@ device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 tokenizer = AutoTokenizer.from_pretrained(DISTILBERT_DIR)
 bert_model = AutoModelForSequenceClassification.from_pretrained(DISTILBERT_DIR).to(device)
 bert_model.eval()
+
+def extract_search_query(raw_text: str) -> str:
+    lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
+    first_line = lines[0] if lines else raw_text
+    first_sentence = re.split(r"[.!?]", first_line)[0].strip()
+    words = first_sentence.split()
+    return " ".join(words[:14])
+
+def query_fact_checks(raw_text: str):
+    if not FACTCHECK_API_KEY:
+        return None, "API key not configured in .env"
+    query = extract_search_query(raw_text)
+    if len(query.split()) < 3:
+        return [], None
+    try:
+        resp = requests.get(
+            FACTCHECK_URL,
+            params={"query": query, "languageCode": "en", "pageSize": 3, "key": FACTCHECK_API_KEY},
+            timeout=5,
+        )
+        resp.raise_for_status()
+        claims = resp.json().get("claims", [])
+        results = []
+        for c in claims[:3]:
+            reviews = c.get("claimReview", [])
+            if not reviews:
+                continue
+            rev = reviews[0]
+            results.append({
+                "claim": c.get("text", ""),
+                "rating": rev.get("textualRating", "Reviewed"),
+                "publisher": rev.get("publisher", {}).get("name", "Fact-Checker"),
+                "url": rev.get("url", ""),
+            })
+        return results, None
+    except Exception:
+        return None, "Fact-check lookup unavailable right now."
+
+def render_factcheck_html(results=None, status_msg: str = None) -> str:
+    if results is None and not status_msg:
+        return """
+        <div style="
+            background: rgba(255,255,255,0.02);
+            border: 1px solid rgba(255,255,255,0.07);
+            border-radius: 16px;
+            padding: 18px 24px;
+            color: #71717a;
+            font-size: 0.86rem;
+            text-align: center;
+        ">
+            Related published fact-checks will appear here after analysis.
+        </div>
+        """
+
+    if status_msg:
+        body = f'<div style="color:#a1a1aa; font-size:0.88rem;">{html.escape(status_msg)}</div>'
+    elif not results:
+        body = '<div style="color:#a1a1aa; font-size:0.88rem;">No matching published fact-checks found for this headline.</div>'
+    else:
+        items = []
+        for r in results:
+            rating = html.escape(r["rating"])
+            low = rating.lower()
+            if any(k in low for k in ("false", "fake", "pants", "fabricated", "incorrect", "hoax")):
+                badge_bg, badge_col = "rgba(244,63,94,0.16)", "#fda4af"
+            elif any(k in low for k in ("true", "accurate", "correct")):
+                badge_bg, badge_col = "rgba(16,185,129,0.16)", "#6ee7b7"
+            else:
+                badge_bg, badge_col = "rgba(245,158,11,0.16)", "#fcd34d"
+
+            claim_txt = html.escape(r["claim"][:180] + ("..." if len(r["claim"]) > 180 else ""))
+            pub = html.escape(r["publisher"])
+            link = html.escape(r["url"])
+            link_html = f'<a href="{link}" target="_blank" rel="noopener" style="color:#7dd3fc; text-decoration:none; font-size:0.8rem;">Read source &rarr;</a>' if link else ""
+
+            items.append(f"""
+            <div style="padding:12px 14px; border-radius:12px; background:rgba(255,255,255,0.025); border:1px solid rgba(255,255,255,0.07); margin-bottom:10px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:6px;">
+                    <span style="font-size:0.8rem; font-weight:600; color:#e4e4e7;">{pub}</span>
+                    <span style="font-family:'JetBrains Mono',monospace; font-size:0.72rem; padding:2px 8px; border-radius:6px; background:{badge_bg}; color:{badge_col};">{rating}</span>
+                </div>
+                <div style="font-size:0.86rem; color:#d4d4d8; line-height:1.5; margin-bottom:6px;">{claim_txt}</div>
+                {link_html}
+            </div>
+            """)
+        body = "".join(items)
+
+    return f"""
+    <div style="
+        background: rgba(255,255,255,0.025);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 16px;
+        padding: 20px 24px;
+    ">
+        <div style="font-family:'JetBrains Mono',monospace; font-size:0.72rem; text-transform:uppercase; letter-spacing:0.12em; color:#a1a1aa; margin-bottom:12px;">
+            Published Fact-Checks (Google ClaimReview)
+        </div>
+        {body}
+    </div>
+    """
 
 def render_word_count(text: str, custom_msg: str = None, custom_color: str = None) -> str:
     if custom_msg:
@@ -253,7 +362,8 @@ def analyze(text: str, model_choice: str):
             f"Paste at least {MIN_WORDS} words for a reliable style analysis.",
             "neutral",
         )
-        return panel, render_highlights_html([])
+        fc_results, fc_err = query_fact_checks(text or "")
+        return panel, render_highlights_html([]), render_factcheck_html(fc_results, fc_err)
 
     cleaned = clean_text(text)
     if model_choice == "DistilBERT":
@@ -269,7 +379,8 @@ def analyze(text: str, model_choice: str):
         conf = max(p_fake, 1.0 - p_fake)
         panel = render_verdict_panel("Uncertain", f"{conf*100:.1f}%", "Confidence falls inside the [0.35, 0.65] abstention band.", "uncertain", p_fake)
 
-    return panel, render_highlights_html(highlights)
+    fc_results, fc_err = query_fact_checks(text)
+    return panel, render_highlights_html(highlights), render_factcheck_html(fc_results, fc_err)
 
 def clear_all():
     return (
@@ -278,6 +389,7 @@ def clear_all():
         render_word_count(""),
         render_verdict_panel("Standby", "—", "Paste an article on the left and run analysis.", "neutral"),
         render_highlights_html([]),
+        render_factcheck_html(),
     )
 
 CUSTOM_CSS = """
@@ -298,7 +410,6 @@ body, .gradio-container {
 }
 footer { display: none !important; }
 
-/* Glass inputs */
 .glass-box textarea, .glass-url input {
     background: rgba(255, 255, 255, 0.03) !important;
     backdrop-filter: blur(16px) !important;
@@ -321,10 +432,7 @@ footer { display: none !important; }
     padding: 0 !important;
 }
 
-/* Segmented radio pills */
-.glass-radio .wrap {
-    gap: 8px !important;
-}
+.glass-radio .wrap { gap: 8px !important; }
 .glass-radio label {
     background: rgba(255, 255, 255, 0.03) !important;
     border: 1px solid rgba(255, 255, 255, 0.09) !important;
@@ -341,7 +449,6 @@ footer { display: none !important; }
     color: #f0f9ff !important;
 }
 
-/* Buttons */
 #btn-analyze {
     background: linear-gradient(135deg, #0ea5e9, #10b981) !important;
     border: none !important;
@@ -425,12 +532,13 @@ with gr.Blocks(title="Veritas — Fake News Detector", css=CUSTOM_CSS) as demo:
             )
 
     highlights_out = gr.HTML(value=render_highlights_html([]))
+    factcheck_out = gr.HTML(value=render_factcheck_html())
 
     fetch_btn.click(fn=fetch_article, inputs=url_input, outputs=[article_input, word_count_html])
     url_input.submit(fn=fetch_article, inputs=url_input, outputs=[article_input, word_count_html])
     article_input.change(fn=render_word_count, inputs=article_input, outputs=word_count_html)
-    analyze_btn.click(fn=analyze, inputs=[article_input, model_toggle], outputs=[verdict_out, highlights_out])
-    clear_btn.click(fn=clear_all, inputs=[], outputs=[url_input, article_input, word_count_html, verdict_out, highlights_out])
+    analyze_btn.click(fn=analyze, inputs=[article_input, model_toggle], outputs=[verdict_out, highlights_out, factcheck_out])
+    clear_btn.click(fn=clear_all, inputs=[], outputs=[url_input, article_input, word_count_html, verdict_out, highlights_out, factcheck_out])
 
 if __name__ == "__main__":
     demo.launch(share=True)

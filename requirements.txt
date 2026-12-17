@@ -11,3 +11,5 @@ datasketch==1.6.5
 matplotlib==3.9.2
 seaborn==0.13.2
 trafilatura
+python-dotenv
+requests
