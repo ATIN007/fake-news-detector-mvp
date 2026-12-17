@@ -1,0 +1,13 @@
+{
+  "model": "distilbert-base-uncased",
+  "temperature": 1.4192,
+  "val_ece_before": 0.007,
+  "val_ece_after": 0.0026,
+  "accuracy": 0.9903,
+  "precision_fake": 0.9909,
+  "recall_fake": 0.9866,
+  "f1_fake": 0.9888,
+  "f1_real": 0.9915,
+  "macro_f1": 0.9901,
+  "roc_auc": 0.9993
+}

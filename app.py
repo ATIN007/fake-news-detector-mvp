@@ -6,8 +6,7 @@ import torch
 import gradio as gr
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
 
-# Config from Phase 3 validation
-DISTILBERT_DIR = "atin007/welfake-distilbert"
+DISTILBERT_DIR = "models/distilbert_model"
 TEMPERATURE = 1.4192
 UNCERTAIN_LOW = 0.35
 UNCERTAIN_HIGH = 0.65
@@ -37,7 +36,6 @@ def clean_text(s: str) -> str:
     s = CUE_REGEX.sub(" ", s)
     return WS_REGEX.sub(" ", s).strip()
 
-# Load models once at startup
 vec = joblib.load("models/tfidf_vectorizer.joblib")
 lr_clf = joblib.load("models/logreg_model.joblib")
 
@@ -46,28 +44,143 @@ tokenizer = AutoTokenizer.from_pretrained(DISTILBERT_DIR)
 bert_model = AutoModelForSequenceClassification.from_pretrained(DISTILBERT_DIR).to(device)
 bert_model.eval()
 
-def format_verdict(p_fake: float):
-    p_real = 1.0 - p_fake
-    if p_fake >= UNCERTAIN_HIGH:
-        verdict = "Likely Fake"
-        conf = p_fake
-    elif p_fake <= UNCERTAIN_LOW:
-        verdict = "Likely Real"
-        conf = p_real
+def render_word_count(text: str) -> str:
+    words = len(text.split()) if text and text.strip() else 0
+    if words == 0:
+        color, status = "#71717a", f"0 / {MIN_WORDS} words"
+    elif words < MIN_WORDS:
+        color, status = "#f59e0b", f"{words} / {MIN_WORDS} words — need {MIN_WORDS - words} more"
     else:
-        verdict = "Uncertain"
-        conf = max(p_fake, p_real)
-    return verdict, f"{conf * 100:.1f}%", {"Likely Fake": round(p_fake, 4), "Likely Real": round(p_real, 4)}
+        color, status = "#10b981", f"{words} words — ready to analyze"
+    return f"""
+    <div style="font-family: 'JetBrains Mono', monospace; font-size: 0.78rem; color: {color}; text-align: right; padding: 2px 4px;">
+        {status}
+    </div>
+    """
+
+def render_verdict_panel(verdict: str, conf_str: str, subtitle: str, tone: str, p_fake=None) -> str:
+    palette = {
+        "fake": ("#f43f5e", "rgba(244, 63, 94, 0.10)", "#fda4af"),
+        "real": ("#10b981", "rgba(16, 185, 129, 0.10)", "#6ee7b7"),
+        "uncertain": ("#f59e0b", "rgba(245, 158, 11, 0.10)", "#fcd34d"),
+        "neutral": ("rgba(255,255,255,0.10)", "rgba(255, 255, 255, 0.025)", "#a1a1aa"),
+    }
+    border, bg, accent = palette[tone]
+
+    bars_html = ""
+    if p_fake is not None:
+        p_real = 1.0 - p_fake
+        pf_pct = p_fake * 100
+        pr_pct = p_real * 100
+        bars_html = f"""
+        <div style="margin-top: 22px; padding-top: 18px; border-top: 1px solid rgba(255,255,255,0.08);">
+            <div style="margin-bottom: 14px;">
+                <div style="display:flex; justify-content:space-between; font-size:0.8rem; margin-bottom:6px;">
+                    <span style="color:#d4d4d8; font-weight:500;">Likely Real</span>
+                    <span style="font-family:'JetBrains Mono',monospace; color:#6ee7b7;">{pr_pct:.1f}%</span>
+                </div>
+                <div style="height:7px; border-radius:99px; background:rgba(255,255,255,0.06); overflow:hidden;">
+                    <div style="width:{pr_pct:.1f}%; height:100%; border-radius:99px; background:linear-gradient(90deg,#059669,#34d399); transition:width 0.4s ease;"></div>
+                </div>
+            </div>
+            <div>
+                <div style="display:flex; justify-content:space-between; font-size:0.8rem; margin-bottom:6px;">
+                    <span style="color:#d4d4d8; font-weight:500;">Likely Fake</span>
+                    <span style="font-family:'JetBrains Mono',monospace; color:#fda4af;">{pf_pct:.1f}%</span>
+                </div>
+                <div style="height:7px; border-radius:99px; background:rgba(255,255,255,0.06); overflow:hidden;">
+                    <div style="width:{pf_pct:.1f}%; height:100%; border-radius:99px; background:linear-gradient(90deg,#e11d48,#fb7185); transition:width 0.4s ease;"></div>
+                </div>
+            </div>
+        </div>
+        """
+
+    return f"""
+    <div style="
+        background: {bg};
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+        border: 1px solid {border};
+        border-radius: 16px;
+        padding: 24px;
+        min-height: 240px;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+    ">
+        <div style="font-family:'JetBrains Mono',monospace; font-size:0.72rem; text-transform:uppercase; letter-spacing:0.12em; color:{accent};">
+            Signal Assessment
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:baseline; margin-top:8px;">
+            <span style="font-family:'Space Grotesk',sans-serif; font-size:1.85rem; font-weight:700; color:#fafafa; letter-spacing:-0.02em;">{verdict}</span>
+            <span style="font-family:'JetBrains Mono',monospace; font-size:1.15rem; font-weight:600; color:{accent};">{conf_str}</span>
+        </div>
+        <div style="font-size:0.88rem; color:#a1a1aa; margin-top:6px; line-height:1.5;">{subtitle}</div>
+        {bars_html}
+    </div>
+    """
+
+def render_highlights_html(tokens_with_labels) -> str:
+    if not tokens_with_labels:
+        return """
+        <div style="
+            background: rgba(255,255,255,0.02);
+            border: 1px solid rgba(255,255,255,0.07);
+            border-radius: 16px;
+            padding: 20px 24px;
+            color: #71717a;
+            font-size: 0.88rem;
+            text-align: center;
+        ">
+            Token-level attribution will appear here after analysis.
+        </div>
+        """
+
+    spans = []
+    for tok, label in tokens_with_labels:
+        safe_tok = html.escape(tok)
+        if label == "Fake signal":
+            spans.append(
+                f'<span title="Pushes toward Fake" style="background:rgba(244,63,94,0.18); color:#fecdd3; border-bottom:1.5px solid #f43f5e; border-radius:4px; padding:1px 3px; margin:0 1px;">{safe_tok}</span>'
+            )
+        elif label == "Real signal":
+            spans.append(
+                f'<span title="Pushes toward Real" style="background:rgba(16,185,129,0.16); color:#a7f3d0; border-bottom:1.5px solid #10b981; border-radius:4px; padding:1px 3px; margin:0 1px;">{safe_tok}</span>'
+            )
+        else:
+            spans.append(f'<span style="color:#d4d4d8;">{safe_tok}</span>')
+
+    return f"""
+    <div style="
+        background: rgba(255,255,255,0.025);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 16px;
+        padding: 20px 24px;
+    ">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+            <span style="font-family:'JetBrains Mono',monospace; font-size:0.72rem; text-transform:uppercase; letter-spacing:0.12em; color:#a1a1aa;">
+                Token Attribution
+            </span>
+            <div style="display:flex; gap:14px; font-size:0.75rem; color:#a1a1aa;">
+                <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;margin-right:5px;"></span>Real signal</span>
+                <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#f43f5e;margin-right:5px;"></span>Fake signal</span>
+            </div>
+        </div>
+        <div style="font-size:0.94rem; line-height:1.85; max-height:240px; overflow-y:auto; padding-right:6px;">
+            {"".join(spans)}
+        </div>
+    </div>
+    """
 
 def explain_lr(cleaned: str):
     X = vec.transform([cleaned.lower()])
     p_fake = float(lr_clf.predict_proba(X)[0, 0])
-    # In binary LR with classes [0, 1], coef_[0] > 0 pushes toward class 1 (Real), < 0 pushes toward class 0 (Fake)
     coefs = lr_clf.coef_[0]
     vocab = vec.vocabulary_
-    tokens = cleaned.split()
     highlights = []
-    for tok in tokens:
+    for tok in cleaned.split():
         key = re.sub(r"[^a-z0-9]", "", tok.lower())
         label = None
         if key in vocab:
@@ -85,7 +198,6 @@ def explain_distilbert(cleaned: str):
     input_ids = inputs["input_ids"]
     attention_mask = inputs["attention_mask"]
 
-    # Input x Gradient attribution (fast single pass on CPU)
     embeddings = bert_model.distilbert.embeddings.word_embeddings(input_ids)
     embeddings.retain_grad()
     outputs = bert_model(inputs_embeds=embeddings, attention_mask=attention_mask)
@@ -93,7 +205,6 @@ def explain_distilbert(cleaned: str):
     probs = torch.softmax(logits / TEMPERATURE, dim=-1)
     p_fake = float(probs[0].item())
 
-    # Backprop difference (logit_real - logit_fake) so positive = Real, negative = Fake
     bert_model.zero_grad()
     (logits[1] - logits[0]).backward()
     scores = (embeddings.grad * embeddings).sum(dim=-1)[0].detach().cpu().numpy()
@@ -110,56 +221,178 @@ def explain_distilbert(cleaned: str):
     return p_fake, highlights
 
 def analyze(text: str, model_choice: str):
-    if not text or len(text.split()) < MIN_WORDS:
-        return (
-            "Input too short",
-            "N/A",
-            {},
-            [(f"Please paste a full news article (at least {MIN_WORDS} words). Headlines alone are out of distribution.", None)],
+    words = len(text.split()) if text and text.strip() else 0
+    if words < MIN_WORDS:
+        panel = render_verdict_panel(
+            "Too Short",
+            f"{words}/{MIN_WORDS}w",
+            f"Paste at least {MIN_WORDS} words for a reliable style analysis.",
+            "neutral",
         )
+        return panel, render_highlights_html([])
+
     cleaned = clean_text(text)
-    if model_choice == "DistilBERT (Main)":
+    if model_choice == "DistilBERT":
         p_fake, highlights = explain_distilbert(cleaned)
     else:
         p_fake, highlights = explain_lr(cleaned)
 
-    verdict, conf_str, prob_dict = format_verdict(p_fake)
-    return verdict, conf_str, prob_dict, highlights
+    if p_fake >= UNCERTAIN_HIGH:
+        panel = render_verdict_panel("Likely Fake", f"{p_fake*100:.1f}%", "Language patterns align with fabricated or sensationalized articles.", "fake", p_fake)
+    elif p_fake <= UNCERTAIN_LOW:
+        panel = render_verdict_panel("Likely Real", f"{(1-p_fake)*100:.1f}%", "Language patterns align with standard journalistic reporting.", "real", p_fake)
+    else:
+        conf = max(p_fake, 1.0 - p_fake)
+        panel = render_verdict_panel("Uncertain", f"{conf*100:.1f}%", "Confidence falls inside the [0.35, 0.65] abstention band.", "uncertain", p_fake)
 
-with gr.Blocks(title="AI-Based Fake News Detector") as demo:
-    gr.Markdown(
-        "# AI-Based Fake News Detector (ML Sprint 2026)\n"
-        "> **Disclaimer:** This is a style-based estimate trained on historical news patterns, **not** a fact-checking tool. "
-        "It cannot verify whether a claim is true or false."
+    return panel, render_highlights_html(highlights)
+
+def clear_all():
+    return (
+        "",
+        render_word_count(""),
+        render_verdict_panel("Standby", "—", "Paste an article on the left and run analysis.", "neutral"),
+        render_highlights_html([]),
     )
-    with gr.Row():
-        with gr.Column(scale=2):
+
+CUSTOM_CSS = """
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@600;700&display=swap');
+
+body, .gradio-container {
+    background:
+        radial-gradient(circle at 15% 10%, rgba(16, 185, 129, 0.08), transparent 38%),
+        radial-gradient(circle at 85% 15%, rgba(56, 189, 248, 0.08), transparent 40%),
+        #09090b !important;
+    font-family: 'Inter', sans-serif !important;
+    color: #f4f4f5 !important;
+}
+.gradio-container {
+    max-width: 1120px !important;
+    margin: 0 auto !important;
+    padding: 36px 24px 48px 24px !important;
+}
+footer { display: none !important; }
+
+/* Glass input container */
+.glass-box textarea {
+    background: rgba(255, 255, 255, 0.03) !important;
+    backdrop-filter: blur(16px) !important;
+    border: 1px solid rgba(255, 255, 255, 0.09) !important;
+    border-radius: 16px !important;
+    color: #f4f4f5 !important;
+    font-size: 0.95rem !important;
+    line-height: 1.65 !important;
+    padding: 18px !important;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease !important;
+}
+.glass-box textarea:focus {
+    border-color: rgba(56, 189, 248, 0.5) !important;
+    box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.12) !important;
+}
+.glass-box, .glass-radio {
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+}
+
+/* Segmented radio pills */
+.glass-radio .wrap {
+    gap: 8px !important;
+}
+.glass-radio label {
+    background: rgba(255, 255, 255, 0.03) !important;
+    border: 1px solid rgba(255, 255, 255, 0.09) !important;
+    border-radius: 10px !important;
+    padding: 8px 16px !important;
+    color: #a1a1aa !important;
+    font-size: 0.85rem !important;
+    font-weight: 500 !important;
+    transition: all 0.2s ease !important;
+}
+.glass-radio label.selected {
+    background: rgba(56, 189, 248, 0.14) !important;
+    border-color: rgba(56, 189, 248, 0.55) !important;
+    color: #f0f9ff !important;
+}
+
+/* Primary & Secondary buttons */
+#btn-analyze {
+    background: linear-gradient(135deg, #0ea5e9, #10b981) !important;
+    border: none !important;
+    border-radius: 12px !important;
+    color: #09090b !important;
+    font-family: 'Space Grotesk', sans-serif !important;
+    font-weight: 700 !important;
+    font-size: 0.95rem !important;
+    letter-spacing: 0.01em !important;
+    padding: 12px 22px !important;
+    transition: transform 0.15s ease, filter 0.2s ease !important;
+}
+#btn-analyze:hover {
+    filter: brightness(1.1) !important;
+    transform: translateY(-1px) !important;
+}
+#btn-clear {
+    background: rgba(255, 255, 255, 0.04) !important;
+    border: 1px solid rgba(255, 255, 255, 0.10) !important;
+    border-radius: 12px !important;
+    color: #d4d4d8 !important;
+    font-size: 0.9rem !important;
+    transition: background 0.2s ease !important;
+}
+#btn-clear:hover {
+    background: rgba(255, 255, 255, 0.09) !important;
+}
+"""
+
+with gr.Blocks(title="Veritas — Fake News Detector", css=CUSTOM_CSS) as demo:
+    gr.HTML(
+        """
+        <div style="margin-bottom: 28px;">
+            <h1 style="font-family:'Space Grotesk',sans-serif; font-size:2.35rem; font-weight:700; letter-spacing:-0.03em; margin:0; color:#fafafa;">
+                Fake News Detector
+            </h1>
+        </div>
+        """
+    )
+
+    with gr.Row(equal_height=False):
+        with gr.Column(scale=7):
             article_input = gr.Textbox(
-                label="Paste Full News Article (Title + Body, min 50 words)",
-                lines=10,
-                placeholder="Paste the full news article text here...",
+                show_label=False,
+                lines=11,
+                placeholder="Paste a full news article (title + body, minimum 50 words)...",
+                elem_classes=["glass-box"],
             )
-            model_toggle = gr.Radio(
-                choices=["DistilBERT (Main)", "TF-IDF + Logistic Regression (Baseline)"],
-                value="DistilBERT (Main)",
-                label="Select Model",
+            word_count_html = gr.HTML(value=render_word_count(""))
+            with gr.Row():
+                model_toggle = gr.Radio(
+                    choices=["DistilBERT", "TF-IDF + LR"],
+                    value="DistilBERT",
+                    show_label=False,
+                    elem_classes=["glass-radio"],
+                    scale=3,
+                )
+                clear_btn = gr.Button("Clear", elem_id="btn-clear", scale=1)
+                analyze_btn = gr.Button("Analyze", elem_id="btn-analyze", scale=2)
+
+        with gr.Column(scale=5):
+            verdict_out = gr.HTML(
+                value=render_verdict_panel(
+                    "Standby",
+                    "—",
+                    "Paste an article on the left and run analysis.",
+                    "neutral",
+                )
             )
-            analyze_btn = gr.Button("Analyze Article", variant="primary")
-        with gr.Column(scale=1):
-            verdict_out = gr.Textbox(label="Verdict")
-            conf_out = gr.Textbox(label="Calibrated Confidence")
-            probs_out = gr.Label(label="Class Probabilities")
 
-    highlights_out = gr.HighlightedText(
-        label="Top Contributing Words (Red = pushes toward Fake, Green = pushes toward Real)",
-        color_map={"Fake signal": "red", "Real signal": "green"},
-    )
+    highlights_out = gr.HTML(value=render_highlights_html([]))
 
-    analyze_btn.click(
-        fn=analyze,
-        inputs=[article_input, model_toggle],
-        outputs=[verdict_out, conf_out, probs_out, highlights_out],
-    )
+    article_input.change(fn=render_word_count, inputs=article_input, outputs=word_count_html)
+    analyze_btn.click(fn=analyze, inputs=[article_input, model_toggle], outputs=[verdict_out, highlights_out])
+    clear_btn.click(fn=clear_all, inputs=[], outputs=[article_input, word_count_html, verdict_out, highlights_out])
 
 if __name__ == "__main__":
     demo.launch(share=True)
+
