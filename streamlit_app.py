@@ -11,6 +11,10 @@ import requests
 import numpy as np
 import torch
 import trafilatura
+from trafilatura.settings import use_config
+
+_TRAF_CONFIG = use_config()
+_TRAF_CONFIG.set("DEFAULT", "EXTRACTION_TIMEOUT", "0")
 import streamlit as st
 from dotenv import load_dotenv
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
@@ -188,7 +192,7 @@ def fetch_article_text(url: str):
         url = "https://" + url
     try:
         downloaded = fetch_html_safe(url)
-        text = trafilatura.extract(downloaded, include_comments=False, include_tables=False)
+        text = trafilatura.extract(downloaded, include_comments=False, include_tables=False, config=_TRAF_CONFIG)
         if not text:
             return None, "No article text extracted (possible paywall)."
         meta = trafilatura.extract_metadata(downloaded)
