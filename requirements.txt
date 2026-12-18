@@ -9,3 +9,5 @@ numpy
 requests
 trafilatura
 python-dotenv
+
+lxml_html_clean
