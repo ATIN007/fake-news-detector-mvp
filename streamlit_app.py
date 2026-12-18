@@ -25,6 +25,11 @@ st.set_page_config(
 )
 
 
+def _clean_html(raw: str) -> str:
+    """Strip leading indentation so Streamlit Markdown never renders HTML as a code block."""
+    return " ".join(line.strip() for line in raw.splitlines() if line.strip())
+
+
 def get_secret(key: str, default: str = "") -> str:
     try:
         if key in st.secrets:
@@ -98,18 +103,25 @@ def _is_public_ip(ip_str: str) -> bool:
 
 
 def validate_public_url(url: str) -> str:
-    parsed = urlparse(url)
+    if any(ch.isspace() for ch in url) or len(url) > 2048:
+        raise ValueError("That looks like article text, not a URL. Paste it in the article box below.")
+    try:
+        parsed = urlparse(url)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("Please enter a valid web URL (e.g., https://example.com/article).") from exc
+
     if parsed.scheme.lower() not in ALLOWED_SCHEMES:
         raise ValueError("Only http:// and https:// URLs are allowed.")
-    if not parsed.hostname:
-        raise ValueError("URL is missing a hostname.")
+    if not parsed.hostname or "." not in parsed.hostname:
+        raise ValueError("Please enter a valid article URL.")
     host = parsed.hostname.lower()
     if host in {"localhost", "localhost.localdomain"} or host.endswith((".local", ".internal")):
         raise ValueError("Local or internal URLs are blocked.")
     try:
         addr_info = socket.getaddrinfo(
             host,
-            parsed.port or (443 if parsed.scheme == "https" else 80),
+            port or (443 if parsed.scheme == "https" else 80),
             type=socket.SOCK_STREAM,
         )
     except socket.gaierror as exc:
@@ -170,6 +182,8 @@ def fetch_article_text(url: str):
     url = (url or "").strip()
     if not url:
         return None, "Paste an article URL first."
+    if any(ch.isspace() for ch in url):
+        return None, "That looks like article text, not a URL. Paste it in the article box below."
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
     try:
@@ -304,7 +318,7 @@ def explain_distilbert(cleaned: str):
 
 
 # ---------------------------------------------------------------------------
-# HTML Card Renderers
+# HTML Card Renderers (Minified so Streamlit NEVER parses as code blocks)
 # ---------------------------------------------------------------------------
 
 def render_verdict_panel(verdict: str, conf_str: str, subtitle: str, tone: str, p_fake=None) -> str:
@@ -320,7 +334,7 @@ def render_verdict_panel(verdict: str, conf_str: str, subtitle: str, tone: str, 
     if p_fake is not None:
         p_real = 1.0 - p_fake
         pf_pct, pr_pct = p_fake * 100, p_real * 100
-        bars_html = f"""
+        bars_html = _clean_html(f"""
         <div style="margin-top:20px; padding-top:16px; border-top:1px solid rgba(255,255,255,0.08);">
             <div style="margin-bottom:14px;">
                 <div style="display:flex; justify-content:space-between; font-size:0.8rem; margin-bottom:6px;">
@@ -341,56 +355,38 @@ def render_verdict_panel(verdict: str, conf_str: str, subtitle: str, tone: str, 
                 </div>
             </div>
         </div>
-        """
+        """)
 
-    return f"""
-    <div style="
-        background:{bg};
-        border:1px solid {border};
-        border-radius:16px;
-        padding:24px 24px 18px 24px;
-        min-height:220px;
-        display:flex;
-        flex-direction:column;
-        justify-content:space-between;
-        margin-bottom:14px;
-    ">
+    return _clean_html(f"""
+    <div style="background:{bg}; border:1px solid {border}; border-radius:16px; padding:24px 24px 18px 24px; min-height:220px; display:flex; flex-direction:column; justify-content:space-between; margin-bottom:14px;">
         <div>
             <div style="font-family:'JetBrains Mono',monospace; font-size:0.7rem; text-transform:uppercase; letter-spacing:0.12em; color:{accent};">
                 Signal Assessment
             </div>
             <div style="display:flex; justify-content:space-between; align-items:baseline; margin-top:10px; gap:12px;">
-                <span style="font-family:'Space Grotesk',sans-serif; font-size:1.9rem; font-weight:700; color:#fafafa; letter-spacing:-0.025em;">{verdict}</span>
-                <span style="font-family:'JetBrains Mono',monospace; font-size:1.15rem; font-weight:600; color:{accent};">{conf_str}</span>
+                <span style="font-family:'Space Grotesk',sans-serif; font-size:1.9rem; font-weight:700; color:#fafafa; letter-spacing:-0.025em;">{html.escape(verdict)}</span>
+                <span style="font-family:'JetBrains Mono',monospace; font-size:1.15rem; font-weight:600; color:{accent};">{html.escape(conf_str)}</span>
             </div>
-            <div style="font-size:0.87rem; color:#a1a1aa; margin-top:6px; line-height:1.55;">{subtitle}</div>
+            <div style="font-size:0.87rem; color:#a1a1aa; margin-top:6px; line-height:1.55;">{html.escape(subtitle)}</div>
             {bars_html}
         </div>
         <div style="font-size:0.74rem; color:#71717a; margin-top:16px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.05);">
             Style signal, not a fact-check.
         </div>
     </div>
-    """
+    """)
 
 
 def render_factcheck_html(results=None, status_msg: str = None, query: str = "") -> str:
     if results is None and not status_msg:
-        return """
-        <div style="
-            background:rgba(255,255,255,0.02);
-            border:1px solid rgba(255,255,255,0.07);
-            border-radius:16px;
-            padding:20px 22px;
-            color:#71717a;
-            font-size:0.85rem;
-            line-height:1.5;
-        ">
+        return _clean_html("""
+        <div style="background:rgba(255,255,255,0.02); border:1px solid rgba(255,255,255,0.07); border-radius:16px; padding:20px 22px; color:#71717a; font-size:0.85rem; line-height:1.5;">
             <div style="font-family:'JetBrains Mono',monospace; font-size:0.7rem; text-transform:uppercase; letter-spacing:0.12em; color:#71717a; margin-bottom:8px;">
                 Published Fact-Checks
             </div>
             Related Google ClaimReview ratings will appear here after analysis.
         </div>
-        """
+        """)
 
     query_html = (
         f'<div style="font-family:\'JetBrains Mono\',monospace; font-size:0.72rem; color:#71717a; margin-bottom:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" '
@@ -426,7 +422,7 @@ def render_factcheck_html(results=None, status_msg: str = None, query: str = "")
                 if link
                 else ""
             )
-            items.append(f"""
+            items.append(_clean_html(f"""
             <div style="padding:12px 14px; border-radius:12px; background:rgba(255,255,255,0.025); border:1px solid rgba(255,255,255,0.07); margin-bottom:10px;">
                 <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:6px;">
                     <span style="font-size:0.79rem; font-weight:600; color:#e4e4e7;">{pub}</span>
@@ -435,41 +431,27 @@ def render_factcheck_html(results=None, status_msg: str = None, query: str = "")
                 <div style="font-size:0.84rem; color:#d4d4d8; line-height:1.5; margin-bottom:6px;">{claim_txt}</div>
                 {link_html}
             </div>
-            """)
+            """))
         body = "".join(items)
 
-    return f"""
-    <div style="
-        background:rgba(255,255,255,0.025);
-        border:1px solid rgba(255,255,255,0.08);
-        border-radius:16px;
-        padding:20px 22px;
-    ">
+    return _clean_html(f"""
+    <div style="background:rgba(255,255,255,0.025); border:1px solid rgba(255,255,255,0.08); border-radius:16px; padding:20px 22px;">
         <div style="font-family:'JetBrains Mono',monospace; font-size:0.7rem; text-transform:uppercase; letter-spacing:0.12em; color:#a1a1aa; margin-bottom:6px;">
             Published Fact-Checks (Google ClaimReview)
         </div>
         {query_html}
         {body}
     </div>
-    """
+    """)
 
 
 def render_highlights_html(tokens_with_labels) -> str:
     if not tokens_with_labels:
-        return """
-        <div style="
-            background:rgba(255,255,255,0.02);
-            border:1px solid rgba(255,255,255,0.07);
-            border-radius:16px;
-            padding:18px 24px;
-            color:#71717a;
-            font-size:0.86rem;
-            text-align:center;
-            margin-top:8px;
-        ">
+        return _clean_html("""
+        <div style="background:rgba(255,255,255,0.02); border:1px solid rgba(255,255,255,0.07); border-radius:16px; padding:18px 24px; color:#71717a; font-size:0.86rem; text-align:center; margin-top:8px;">
             Token-level attribution will appear here after analysis.
         </div>
-        """
+        """)
 
     spans = []
     for tok, label in tokens_with_labels:
@@ -485,14 +467,8 @@ def render_highlights_html(tokens_with_labels) -> str:
         else:
             spans.append(f'<span style="color:#d4d4d8;">{safe_tok}</span>')
 
-    return f"""
-    <div style="
-        background:rgba(255,255,255,0.025);
-        border:1px solid rgba(255,255,255,0.08);
-        border-radius:16px;
-        padding:20px 24px;
-        margin-top:8px;
-    ">
+    return _clean_html(f"""
+    <div style="background:rgba(255,255,255,0.025); border:1px solid rgba(255,255,255,0.08); border-radius:16px; padding:20px 24px; margin-top:8px;">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
             <span style="font-family:'JetBrains Mono',monospace; font-size:0.7rem; text-transform:uppercase; letter-spacing:0.12em; color:#a1a1aa;">
                 Token Attribution
@@ -506,7 +482,7 @@ def render_highlights_html(tokens_with_labels) -> str:
             {"".join(spans)}
         </div>
     </div>
-    """
+    """)
 
 
 # ---------------------------------------------------------------------------
@@ -612,7 +588,7 @@ def clear_state():
 # ---------------------------------------------------------------------------
 
 st.markdown(
-    """
+    _clean_html("""
     <div style="margin-bottom:24px; padding-bottom:16px; border-bottom:1px solid rgba(255,255,255,0.07);">
         <h1 style="font-family:'Space Grotesk',sans-serif; font-size:2.15rem; font-weight:700; letter-spacing:-0.03em; margin:0; color:#fafafa;">
             Veritas
@@ -621,7 +597,7 @@ st.markdown(
             Calibrated news writing-style analyzer &amp; live fact-check lookup
         </p>
     </div>
-    """,
+    """),
     unsafe_allow_html=True,
 )
 
@@ -634,7 +610,7 @@ left_col, right_col = st.columns([7, 5], gap="large")
 with left_col:
     u_col, f_col = st.columns([5, 1.3], gap="small")
     with u_col:
-        st.text_input(
+        url_val = st.text_input(
             "URL",
             key="url_text",
             label_visibility="collapsed",
@@ -642,7 +618,7 @@ with left_col:
         )
     with f_col:
         if st.button("Fetch", use_container_width=True, type="secondary"):
-            fetched, err = fetch_article_text(st.session_state.url_text)
+            fetched, err = fetch_article_text(url_val)
             if err:
                 st.session_state.fetch_err = err
             else:
@@ -650,7 +626,7 @@ with left_col:
                 st.session_state.article_text = fetched
                 st.rerun()
 
-    st.text_area(
+    article_val = st.text_area(
         "Article",
         key="article_text",
         height=290,
@@ -658,7 +634,7 @@ with left_col:
         placeholder="Or paste a full news article (title + body, minimum 50 words)...",
     )
 
-    words = len(st.session_state.article_text.split()) if st.session_state.article_text.strip() else 0
+    words = len(article_val.split()) if article_val and article_val.strip() else 0
     if st.session_state.fetch_err:
         wc_color, wc_msg = "#f43f5e", st.session_state.fetch_err
     elif words == 0:
@@ -687,8 +663,9 @@ with left_col:
         run_analyze = st.button("Analyze", use_container_width=True, type="primary")
 
     if run_analyze:
-        text = st.session_state.article_text
-        w_cnt = len(text.split()) if text and text.strip() else 0
+        st.session_state.fetch_err = ""
+        text = article_val or ""
+        w_cnt = len(text.split()) if text.strip() else 0
         if w_cnt < MIN_WORDS:
             st.session_state.verdict_html = render_verdict_panel(
                 "Too Short",
@@ -697,7 +674,7 @@ with left_col:
                 "neutral",
             )
             st.session_state.highlights_html = render_highlights_html([])
-            fc_res, fc_err, fc_q = query_fact_checks(text or "")
+            fc_res, fc_err, fc_q = query_fact_checks(text)
             st.session_state.factcheck_html = render_factcheck_html(fc_res, fc_err, fc_q)
         else:
             cleaned = clean_text(text)
