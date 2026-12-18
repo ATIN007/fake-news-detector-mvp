@@ -142,7 +142,7 @@ def validate_public_url(url: str) -> str:
 def fetch_html_safe(url: str) -> str:
     current_url = validate_public_url(url)
     headers = {
-        "User-Agent": "Mozilla/5.0 (compatible; VeritasStyleAnalyzer/1.0)",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         "Accept": "text/html,application/xhtml+xml",
     }
     session = requests.Session()
@@ -195,8 +195,11 @@ def fetch_article_text(url: str):
         text = trafilatura.extract(downloaded, include_comments=False, include_tables=False, config=_TRAF_CONFIG)
         if not text:
             return None, "No article text extracted (possible paywall)."
-        meta = trafilatura.extract_metadata(downloaded)
-        title = meta.title.strip() if meta and meta.title else ""
+        try:
+            meta = trafilatura.extract_metadata(downloaded)
+            title = meta.title.strip() if meta and meta.title else ""
+        except Exception:
+            title = ""
         full_text = f"{title}\n\n{text}".strip() if title and not text.startswith(title) else text.strip()
         return full_text, None
     except (ValueError, RuntimeError) as exc:
