@@ -130,7 +130,7 @@ Manual audit of **20 sampled DistilBERT test errors** (`reports/distilbert_error
 1. **Clone the repository:**
 
    ```bash
-   git clone <https://github.com/ATIN007/fake-news-detector-mvp.git>
+   git clone https://github.com/ATIN007/fake-news-detector-mvp.git
    cd fake-news-mvp
    ```
 
