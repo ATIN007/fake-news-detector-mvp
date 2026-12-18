@@ -2,7 +2,7 @@
 
 A calibrated **writing-style analyzer** paired with live **Google Fact Check Tools (`ClaimReview`)** lookups. Veritas evaluates stylistic similarity to labelled fake vs. real news articles, highlights token-level linguistic signals, abstains on borderline cases, and surfaces published third-party fact-checks—without claiming to verify factual truth from raw text alone.
 
-**Live Demo:** `[Add your Hugging Face Spaces URL after deployment]`
+**Live Demo:** `[https://fake-news-detector-mvp-7dduxefncesgmu9zymaqeh.streamlit.app/]`
 
 ## Table of Contents
 
@@ -167,5 +167,5 @@ Manual audit of **20 sampled DistilBERT test errors** (`reports/distilbert_error
 
 ## Author
 
-- **`[Your Name]`** — `[GitHub Profile URL]`
+- **`ATIN KUMAR GURIA`** — `[GitHub Profile URL]`
 - Built for **ML Sprint 2026**
